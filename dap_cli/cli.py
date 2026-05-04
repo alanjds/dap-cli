@@ -24,7 +24,7 @@ from typing import Optional
 
 import click
 
-from .session import DAPSession, StopLocation
+from .session import DAPSession
 
 
 def _out(data: dict) -> None:
@@ -208,9 +208,8 @@ def continue_cmd(host, port, timeout, thread_id):
             await s.attach_and_configure()
             ev, output = await s.continue_execution(thread_id)
             body = getattr(ev, "body", None)
-            # could be StoppedEvent or TerminatedEvent/ExitedEvent
-            from dap.events import TerminatedEvent, ExitedEvent
-            if isinstance(ev, (TerminatedEvent, ExitedEvent)):
+            ev_name = getattr(ev, "event", None)
+            if ev_name in ("terminated", "exited"):
                 code = getattr(body, "exitCode", None) if body else None
                 return {"stopped": False, "terminated": True, "exitCode": code, "output": output}
             tid = getattr(body, "threadId", thread_id) if body else thread_id
