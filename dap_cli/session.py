@@ -3,60 +3,46 @@ Asyncio TCP transport for dap-python DAPClient.
 
 One Session = one CLI invocation. Opens connection, runs the requested
 operation, collects all events until stopped/terminated, closes.
+
+Deliberately avoids importing specific response/event classes by name
+(the dap-python public surface for those is not fully documented).
+Instead we match on msg.type + msg.event / msg.command using duck typing.
 """
 from __future__ import annotations
 
 import asyncio
-import json
 from dataclasses import dataclass, field
 from typing import Any
 
 from dap.client import DAPClient
-from dap.events import (
-    InitializedEvent,
-    StoppedEvent,
-    OutputEvent,
-    TerminatedEvent,
-    ExitedEvent,
-)
-from dap.responses import (
-    AttachResponse,
-    ConfigurationDoneResponse,
-    SetBreakpointsResponse,
-    ContinueResponse,
-    NextResponse,
-    StepInResponse,
-    StepOutResponse,
-    StackTraceResponse,
-    ScopesResponse,
-    VariablesResponse,
-    EvaluateResponse,
-    ThreadsResponse,
-    DisconnectResponse,
-)
 
 READ_SIZE = 4096
 DEFAULT_TIMEOUT = 30.0
 
 
-@dataclass
-class StopLocation:
-    reason: str
-    thread_id: int
-    file: str
-    line: int
-    frame_id: int
+def _get(obj, *attrs, default=None):
+    """Safe nested attribute access."""
+    for attr in attrs:
+        if obj is None:
+            return default
+        obj = getattr(obj, attr, None)
+    return obj if obj is not None else default
 
 
-@dataclass
-class SessionResult:
-    stop: StopLocation | None = None
-    output: list[str] = field(default_factory=list)
-    variables: list[dict] = field(default_factory=list)
-    evaluate: Any = None
-    stack: list[dict] = field(default_factory=list)
-    threads: list[dict] = field(default_factory=list)
-    error: str | None = None
+def _is_event(msg, name: str) -> bool:
+    return getattr(msg, "type", None) == "event" and getattr(msg, "event", None) == name
+
+
+def _is_response(msg, command: str) -> bool:
+    return getattr(msg, "type", None) == "response" and getattr(msg, "command", None) == command
+
+
+def _is_stopped(msg) -> bool:
+    return _is_event(msg, "stopped")
+
+
+def _is_terminated(msg) -> bool:
+    return _is_event(msg, "terminated") or _is_event(msg, "exited")
 
 
 class DAPSession:
@@ -65,7 +51,8 @@ class DAPSession:
 
     Usage:
         async with DAPSession("localhost", 5678) as s:
-            result = await s.attach_and_wait(...)
+            await s.attach_and_configure(breakpoints=[("main.py", 42)])
+            ev, output = await s.wait_for_stop()
     """
 
     def __init__(self, host: str, port: int, timeout: float = DEFAULT_TIMEOUT):
@@ -75,7 +62,6 @@ class DAPSession:
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._client: DAPClient | None = None
-        self._seq = 0
 
     async def __aenter__(self) -> "DAPSession":
         self._reader, self._writer = await asyncio.wait_for(
@@ -91,12 +77,15 @@ class DAPSession:
         return self
 
     async def __aexit__(self, *_):
-        if self._writer:
+        if self._client and self._writer:
             try:
-                self._send_raw(self._client.disconnect())
-                await self._flush()
+                data = self._client.disconnect()
+                if data:
+                    self._writer.write(data)
+                    await self._writer.drain()
             except Exception:
                 pass
+        if self._writer:
             self._writer.close()
             try:
                 await self._writer.wait_closed()
@@ -107,16 +96,12 @@ class DAPSession:
     # Low-level transport
     # ------------------------------------------------------------------ #
 
-    def _send_raw(self, data: bytes) -> None:
+    async def _send(self, data: bytes) -> None:
         if data and self._writer:
             self._writer.write(data)
-
-    async def _flush(self) -> None:
-        if self._writer:
             await self._writer.drain()
 
     async def _recv_messages(self) -> list:
-        """Read whatever is available and parse into message objects."""
         try:
             data = await asyncio.wait_for(
                 self._reader.read(READ_SIZE), timeout=self.timeout
@@ -127,56 +112,68 @@ class DAPSession:
             return []
         return list(self._client.recv(data))
 
-    async def _wait_for(self, *event_types, collect_output=True) -> tuple[Any, list[str]]:
+    async def _wait_for(self, predicate, collect_output=True) -> tuple[Any, list[str]]:
         """
-        Drive the recv loop until one of the expected event types arrives.
-        Returns (matched_event, output_lines).
+        Drive recv loop until predicate(msg) returns True.
+        Returns (matched_msg, output_lines).
         """
         output: list[str] = []
         while True:
             messages = await self._recv_messages()
             for msg in messages:
-                if collect_output and isinstance(msg, OutputEvent):
-                    body = getattr(msg, "body", None)
-                    if body:
-                        text = getattr(body, "output", "") or ""
-                        if text:
-                            output.append(text.rstrip("\n"))
-                for et in event_types:
-                    if isinstance(msg, et):
-                        return msg, output
-                # flush any queued sends after processing messages
-                pending = self._client.send()
-                if pending:
-                    self._send_raw(pending)
-                    await self._flush()
+                if collect_output and _is_event(msg, "output"):
+                    text = _get(msg, "body", "output", default="")
+                    if text:
+                        output.append(text.rstrip("\n"))
+                if predicate(msg):
+                    return msg, output
+            # flush any bytes the client queued in response to received messages
+            pending = self._client.send()
+            if pending:
+                await self._send(pending)
 
     # ------------------------------------------------------------------ #
     # DAP handshake
     # ------------------------------------------------------------------ #
 
     async def _initialize(self) -> None:
-        self._send_raw(self._client.send())  # sends Initialize request
-        await self._flush()
-        await self._wait_for(InitializedEvent)
+        """Send initialize request and wait for initialized event."""
+        data = self._client.send()  # queues the initialize request
+        await self._send(data)
+        await self._wait_for(lambda m: _is_event(m, "initialized"))
 
     async def _attach(self) -> None:
-        self._send_raw(self._client.attach())
-        await self._flush()
-        # some adapters send AttachResponse, others go straight to initialized
-        # we already got InitializedEvent; just drain any pending response
-        await asyncio.sleep(0.05)
-        data = b""
+        data = self._client.attach()
+        await self._send(data)
+        # Drain briefly — some adapters send AttachResponse, others don't
         try:
-            data = await asyncio.wait_for(self._reader.read(READ_SIZE), timeout=1.0)
+            raw = await asyncio.wait_for(self._reader.read(READ_SIZE), timeout=0.5)
+            if raw:
+                list(self._client.recv(raw))
         except asyncio.TimeoutError:
             pass
-        if data:
-            list(self._client.recv(data))
+
+    async def _set_breakpoints(self, breakpoints: list[tuple[str, int]]) -> None:
+        by_file: dict[str, list[int]] = {}
+        for f, line in breakpoints:
+            by_file.setdefault(f, []).append(line)
+        for filepath, lines in by_file.items():
+            data = self._client.set_breakpoints(
+                source={"path": filepath},
+                breakpoints=[{"line": ln} for ln in lines],
+            )
+            await self._send(data)
+        # drain responses
+        try:
+            raw = await asyncio.wait_for(self._reader.read(READ_SIZE), timeout=0.5)
+            if raw:
+                list(self._client.recv(raw))
+        except asyncio.TimeoutError:
+            pass
 
     async def _configuration_done(self) -> None:
-        self._send_raw(self._client.configuration_done())
-        await self._flush()
+        data = self._client.configuration_done()
+        await self._send(data)
 
     # ------------------------------------------------------------------ #
     # Public high-level operations
@@ -187,114 +184,106 @@ class DAPSession:
         breakpoints: list[tuple[str, int]] | None = None,
     ) -> None:
         """
-        Full handshake: initialize → attach → set breakpoints → configurationDone.
-        Waits for the adapter to signal ready.
+        Full handshake: initialize -> attach -> [set breakpoints] -> configurationDone.
         """
         await self._initialize()
         await self._attach()
-
         if breakpoints:
-            # Group by file
-            by_file: dict[str, list[int]] = {}
-            for f, line in breakpoints:
-                by_file.setdefault(f, []).append(line)
-            for filepath, lines in by_file.items():
-                bp_args = [{"line": ln} for ln in lines]
-                self._send_raw(
-                    self._client.set_breakpoints(
-                        source={"path": filepath},
-                        breakpoints=bp_args,
-                    )
-                )
-            await self._flush()
-
+            await self._set_breakpoints(breakpoints)
         await self._configuration_done()
 
-    async def wait_for_stop(self) -> tuple[StoppedEvent, list[str]]:
-        """Block until the debuggee hits a breakpoint / step / pause."""
-        ev, output = await self._wait_for(StoppedEvent, TerminatedEvent, ExitedEvent)
-        return ev, output
+    async def wait_for_stop(self) -> tuple[Any, list[str]]:
+        """Block until stopped, terminated, or exited event."""
+        return await self._wait_for(lambda m: _is_stopped(m) or _is_terminated(m))
 
     async def get_location(self, thread_id: int) -> tuple[str, int, int]:
-        """
-        Returns (file, line, frame_id) for the top frame of thread_id.
-        """
-        self._send_raw(self._client.stack_trace(threadId=thread_id, startFrame=0, levels=1))
-        await self._flush()
-        resp, _ = await self._wait_for(StackTraceResponse)
-        frames = resp.body.stackFrames
+        """Returns (file, line, frame_id) for the top frame of thread_id."""
+        data = self._client.stack_trace(threadId=thread_id, startFrame=0, levels=1)
+        await self._send(data)
+        msg, _ = await self._wait_for(lambda m: _is_response(m, "stackTrace"))
+        frames = _get(msg, "body", "stackFrames", default=[])
         if not frames:
             return ("", 0, 0)
         top = frames[0]
-        src = top.source
-        filepath = src.path if (src and src.path) else ""
-        return filepath, top.line, top.id
+        filepath = _get(top, "source", "path", default="")
+        return (
+            filepath or "",
+            _get(top, "line", default=0),
+            _get(top, "id", default=0),
+        )
 
     async def get_stack(self, thread_id: int, levels: int = 10) -> list[dict]:
-        self._send_raw(self._client.stack_trace(threadId=thread_id, startFrame=0, levels=levels))
-        await self._flush()
-        resp, _ = await self._wait_for(StackTraceResponse)
-        frames = []
-        for f in resp.body.stackFrames:
-            src = f.source
-            frames.append({
-                "id": f.id,
-                "name": f.name,
-                "file": src.path if (src and src.path) else "",
-                "line": f.line,
+        data = self._client.stack_trace(threadId=thread_id, startFrame=0, levels=levels)
+        await self._send(data)
+        msg, _ = await self._wait_for(lambda m: _is_response(m, "stackTrace"))
+        frames = _get(msg, "body", "stackFrames", default=[])
+        result = []
+        for f in frames:
+            result.append({
+                "id": _get(f, "id", default=0),
+                "name": _get(f, "name", default=""),
+                "file": _get(f, "source", "path", default=""),
+                "line": _get(f, "line", default=0),
             })
-        return frames
+        return result
 
     async def get_variables(self, frame_id: int) -> list[dict]:
-        # scopes → variables for first scope (locals)
-        self._send_raw(self._client.scopes(frameId=frame_id))
-        await self._flush()
-        scopes_resp, _ = await self._wait_for(ScopesResponse)
-        if not scopes_resp.body.scopes:
+        data = self._client.scopes(frameId=frame_id)
+        await self._send(data)
+        msg, _ = await self._wait_for(lambda m: _is_response(m, "scopes"))
+        scopes = _get(msg, "body", "scopes", default=[])
+        if not scopes:
             return []
-        ref = scopes_resp.body.scopes[0].variablesReference
-        self._send_raw(self._client.variables(variablesReference=ref))
-        await self._flush()
-        vars_resp, _ = await self._wait_for(VariablesResponse)
+        ref = _get(scopes[0], "variablesReference", default=0)
+        if not ref:
+            return []
+        data = self._client.variables(variablesReference=ref)
+        await self._send(data)
+        msg, _ = await self._wait_for(lambda m: _is_response(m, "variables"))
+        variables = _get(msg, "body", "variables", default=[])
         return [
             {
-                "name": v.name,
-                "value": v.value,
-                "type": getattr(v, "type", None),
+                "name": _get(v, "name", default=""),
+                "value": _get(v, "value", default=""),
+                "type": _get(v, "type", default=None),
             }
-            for v in vars_resp.body.variables
+            for v in variables
         ]
 
     async def evaluate(self, expression: str, frame_id: int) -> Any:
-        self._send_raw(
-            self._client.evaluate(expression=expression, frameId=frame_id, context="repl")
+        data = self._client.evaluate(
+            expression=expression, frameId=frame_id, context="repl"
         )
-        await self._flush()
-        resp, _ = await self._wait_for(EvaluateResponse)
-        return resp.body.result
+        await self._send(data)
+        msg, _ = await self._wait_for(lambda m: _is_response(m, "evaluate"))
+        return _get(msg, "body", "result", default=None)
 
     async def get_threads(self) -> list[dict]:
-        self._send_raw(self._client.threads())
-        await self._flush()
-        resp, _ = await self._wait_for(ThreadsResponse)
-        return [{"id": t.id, "name": t.name} for t in resp.body.threads]
+        data = self._client.threads()
+        await self._send(data)
+        msg, _ = await self._wait_for(lambda m: _is_response(m, "threads"))
+        threads = _get(msg, "body", "threads", default=[])
+        return [
+            {"id": _get(t, "id", default=0), "name": _get(t, "name", default="")}
+            for t in threads
+        ]
 
-    async def step_over(self, thread_id: int) -> tuple[StoppedEvent, list[str]]:
-        self._send_raw(self._client.next(threadId=thread_id))
-        await self._flush()
+    async def step_over(self, thread_id: int) -> tuple[Any, list[str]]:
+        data = self._client.next(threadId=thread_id)
+        await self._send(data)
         return await self.wait_for_stop()
 
-    async def step_in(self, thread_id: int) -> tuple[StoppedEvent, list[str]]:
-        self._send_raw(self._client.step_in(threadId=thread_id))
-        await self._flush()
+    async def step_in(self, thread_id: int) -> tuple[Any, list[str]]:
+        data = self._client.step_in(threadId=thread_id)
+        await self._send(data)
         return await self.wait_for_stop()
 
-    async def step_out(self, thread_id: int) -> tuple[StoppedEvent, list[str]]:
-        self._send_raw(self._client.step_out(threadId=thread_id))
-        await self._flush()
+    async def step_out(self, thread_id: int) -> tuple[Any, list[str]]:
+        data = self._client.step_out(threadId=thread_id)
+        await self._send(data)
         return await self.wait_for_stop()
 
     async def continue_execution(self, thread_id: int) -> tuple[Any, list[str]]:
-        self._send_raw(self._client.continue_execution(threadId=thread_id))
-        await self._flush()
+        data = self._client.continue_execution(threadId=thread_id)
+        await self._send(data)
         return await self.wait_for_stop()
