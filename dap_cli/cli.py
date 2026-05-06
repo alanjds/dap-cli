@@ -57,9 +57,9 @@ def _run(coro):
 
 
 def _stopped_to_dict(ev, output: list[str], file: str, line: int, frame_id: int) -> dict:
-    body = getattr(ev, "body", None)
-    reason = getattr(body, "reason", "unknown") if body else "unknown"
-    thread_id = getattr(body, "threadId", None) if body else None
+    body = getattr(ev, "body", None) or {}
+    reason = body.get("reason", "unknown") if isinstance(body, dict) else getattr(body, "reason", "unknown")
+    thread_id = body.get("threadId", None) if isinstance(body, dict) else getattr(body, "threadId", None)
     return {
         "stopped": True,
         "reason": reason,
@@ -133,8 +133,8 @@ def attach(host, port, timeout, breakpoints):
             await s.attach_and_configure(parsed)
             ev, output = await s.wait_for_stop()
             logger.info('Attached')
-            body = getattr(ev, "body", None)
-            thread_id = getattr(body, "threadId", 1) if body else 1
+            body = getattr(ev, "body", None) or {}
+            thread_id = body.get("threadId", 1) if isinstance(body, dict) else getattr(body, "threadId", 1)
             file, line, frame_id = await s.get_location(thread_id)
             return _stopped_to_dict(ev, output, file, line, frame_id)
 
@@ -155,9 +155,10 @@ def step_over(host, port, timeout, thread_id, frame_id):
     async def _go():
         async with DAPSession(host, port, timeout) as s:
             await s.attach_and_configure()
+            await s.wait_for_stop()  # consume initial stopped state
             ev, output = await s.step_over(thread_id)
-            body = getattr(ev, "body", None)
-            tid = getattr(body, "threadId", thread_id) if body else thread_id
+            body = getattr(ev, "body", None) or {}
+            tid = body.get("threadId", thread_id) if isinstance(body, dict) else getattr(body, "threadId", thread_id)
             file, line, fid = await s.get_location(tid)
             return _stopped_to_dict(ev, output, file, line, fid)
 
@@ -177,9 +178,10 @@ def step_in(host, port, timeout, thread_id):
     async def _go():
         async with DAPSession(host, port, timeout) as s:
             await s.attach_and_configure()
+            await s.wait_for_stop()  # consume initial stopped state
             ev, output = await s.step_in(thread_id)
-            body = getattr(ev, "body", None)
-            tid = getattr(body, "threadId", thread_id) if body else thread_id
+            body = getattr(ev, "body", None) or {}
+            tid = body.get("threadId", thread_id) if isinstance(body, dict) else getattr(body, "threadId", thread_id)
             file, line, fid = await s.get_location(tid)
             return _stopped_to_dict(ev, output, file, line, fid)
 
@@ -199,9 +201,10 @@ def step_out(host, port, timeout, thread_id):
     async def _go():
         async with DAPSession(host, port, timeout) as s:
             await s.attach_and_configure()
+            await s.wait_for_stop()  # consume initial stopped state
             ev, output = await s.step_out(thread_id)
-            body = getattr(ev, "body", None)
-            tid = getattr(body, "threadId", thread_id) if body else thread_id
+            body = getattr(ev, "body", None) or {}
+            tid = body.get("threadId", thread_id) if isinstance(body, dict) else getattr(body, "threadId", thread_id)
             file, line, fid = await s.get_location(tid)
             return _stopped_to_dict(ev, output, file, line, fid)
 
@@ -221,13 +224,14 @@ def continue_cmd(host, port, timeout, thread_id):
     async def _go():
         async with DAPSession(host, port, timeout) as s:
             await s.attach_and_configure()
+            await s.wait_for_stop()  # consume initial stopped state
             ev, output = await s.continue_execution(thread_id)
-            body = getattr(ev, "body", None)
+            body = getattr(ev, "body", None) or {}
             ev_name = getattr(ev, "event", None)
             if ev_name in ("terminated", "exited"):
-                code = getattr(body, "exitCode", None) if body else None
+                code = body.get("exitCode", None) if isinstance(body, dict) else getattr(body, "exitCode", None)
                 return {"stopped": False, "terminated": True, "exitCode": code, "output": output}
-            tid = getattr(body, "threadId", thread_id) if body else thread_id
+            tid = body.get("threadId", thread_id) if isinstance(body, dict) else getattr(body, "threadId", thread_id)
             file, line, fid = await s.get_location(tid)
             return _stopped_to_dict(ev, output, file, line, fid)
 

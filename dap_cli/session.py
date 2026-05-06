@@ -11,21 +11,28 @@ Instead we match on msg.type + msg.event / msg.command using duck typing.
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from typing import Any
 
 from dap.client import DAPClient
+
+log = logging.getLogger(__name__)
+log.setLevel(logging.DEBUG)
 
 READ_SIZE = 4096
 DEFAULT_TIMEOUT = 30.0
 
 
 def _get(obj, *attrs, default=None):
-    """Safe nested attribute access."""
+    """Safe nested attribute/key access for both objects and dicts."""
     for attr in attrs:
         if obj is None:
             return default
-        obj = getattr(obj, attr, None)
+        if isinstance(obj, dict):
+            obj = obj.get(attr)
+        else:
+            obj = getattr(obj, attr, None)
     return obj if obj is not None else default
 
 
@@ -34,7 +41,15 @@ def _is_event(msg, name: str) -> bool:
 
 
 def _is_response(msg, command: str) -> bool:
-    return getattr(msg, "type", None) == "response" and getattr(msg, "command", None) == command
+    # DAPClient wraps server responses as synthetic events with event="response"
+    # and the original command/body inside msg.body.
+    body = getattr(msg, "body", None) or {}
+    cmd = body.get("command") if isinstance(body, dict) else getattr(body, "command", None)
+    return (
+        getattr(msg, "type", None) == "event"
+        and getattr(msg, "event", None) == "response"
+        and cmd == command
+    )
 
 
 def _is_stopped(msg) -> bool:
@@ -103,15 +118,20 @@ class DAPSession:
             await self._writer.drain()
 
     async def _recv_messages(self) -> list:
+        log.debug("_recv_messages: reading (timeout=%ss)…", self.timeout)
         try:
             data = await asyncio.wait_for(
                 self._reader.read(READ_SIZE), timeout=self.timeout
             )
         except asyncio.TimeoutError:
+            log.debug("_recv_messages: timed out")
             return []
         if not data:
             raise EOFError("DAP adapter closed the connection")
-        return list(self._client.recv(data))
+        messages = list(self._client.recv(data))
+        log.debug("_recv_messages: %d message(s): %s", len(messages),
+                  [getattr(m, "event", getattr(m, "command", "?")) for m in messages])
+        return messages
 
     async def _wait_for(self, predicate, collect_output=True) -> tuple[Any, list[str]]:
         """
@@ -147,13 +167,11 @@ class DAPSession:
         self._client.attach()
         data = self._client.send()
         await self._send(data)
-        # Drain briefly — some adapters send AttachResponse, others don't
-        try:
-            raw = await asyncio.wait_for(self._reader.read(READ_SIZE), timeout=0.5)
-            if raw:
-                list(self._client.recv(raw))
-        except asyncio.TimeoutError:
-            pass
+        # Per DAP spec, the adapter sends the 'initialized' event after processing
+        # attach (not after initialize).  We must wait for it before setting
+        # breakpoints, otherwise configurationDone arrives too early.
+        await self._wait_for(lambda m: _is_event(m, "initialized"))
+        log.info("_attach: done")
 
     async def _set_breakpoints(self, breakpoints: list[tuple[str, int]]) -> None:
         by_file: dict[str, list[int]] = {}
@@ -222,7 +240,7 @@ class DAPSession:
         data = self._client.send()
         await self._send(data)
         msg, _ = await self._wait_for(lambda m: _is_response(m, "stackTrace"))
-        frames = _get(msg, "body", "stackFrames", default=[])
+        frames = _get(msg, "body", "body", "stackFrames", default=[])
         result = []
         for f in frames:
             result.append({
@@ -238,7 +256,7 @@ class DAPSession:
         data = self._client.send()
         await self._send(data)
         msg, _ = await self._wait_for(lambda m: _is_response(m, "scopes"))
-        scopes = _get(msg, "body", "scopes", default=[])
+        scopes = _get(msg, "body", "body", "scopes", default=[])
         if not scopes:
             return []
         ref = _get(scopes[0], "variablesReference", default=0)
@@ -248,7 +266,7 @@ class DAPSession:
         data = self._client.send()
         await self._send(data)
         msg, _ = await self._wait_for(lambda m: _is_response(m, "variables"))
-        variables = _get(msg, "body", "variables", default=[])
+        variables = _get(msg, "body", "body", "variables", default=[])
         return [
             {
                 "name": _get(v, "name", default=""),
@@ -265,14 +283,14 @@ class DAPSession:
         data = self._client.send()
         await self._send(data)
         msg, _ = await self._wait_for(lambda m: _is_response(m, "evaluate"))
-        return _get(msg, "body", "result", default=None)
+        return _get(msg, "body", "body", "result", default=None)
 
     async def get_threads(self) -> list[dict]:
         self._client.threads()
         data = self._client.send()
         await self._send(data)
         msg, _ = await self._wait_for(lambda m: _is_response(m, "threads"))
-        threads = _get(msg, "body", "threads", default=[])
+        threads = _get(msg, "body", "body", "threads", default=[])
         return [
             {"id": _get(t, "id", default=0), "name": _get(t, "name", default="")}
             for t in threads

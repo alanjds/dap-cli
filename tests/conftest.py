@@ -132,11 +132,17 @@ class DAPStubServer:
                                 "supportsConfigurationDoneRequest": True,
                                 "supportsEvaluateForHovers": True,
                             }),
-                            self._event("initialized"),
                         )
 
                     elif cmd == "attach":
-                        send(self._response(seq, "attach"))
+                        # Per DAP spec (and matching real debugpy behaviour),
+                        # the 'initialized' event is sent after attach is processed,
+                        # not after initialize.  The client must wait for it before
+                        # sending breakpoints / configurationDone.
+                        send(
+                            self._response(seq, "attach"),
+                            self._event("initialized"),
+                        )
 
                     elif cmd == "launch":
                         send(self._response(seq, "launch"))
