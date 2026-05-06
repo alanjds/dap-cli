@@ -92,6 +92,10 @@ class DAPSession:
         return self
 
     async def __aexit__(self, *_):
+        # For stateless CLI model, explicitly disconnect with terminateDebuggee: false
+        # This tells the debugger adapter to stop the debugging session but keep the
+        # debuggee suspended (not running), allowing subsequent CLI invocations to
+        # continue debugging the same process.
         if self._client and self._writer:
             try:
                 self._client.disconnect()
@@ -101,9 +105,10 @@ class DAPSession:
                     await self._writer.drain()
             except Exception:
                 pass
+        # Close the connection after disconnecting
         if self._writer:
-            self._writer.close()
             try:
+                self._writer.close()
                 await self._writer.wait_closed()
             except Exception:
                 pass
@@ -191,13 +196,8 @@ class DAPSession:
             )
             data = self._client.send()
             await self._send(data)
-        # drain responses
-        try:
-            raw = await asyncio.wait_for(self._reader.read(READ_SIZE), timeout=0.5)
-            if raw:
-                list(self._client.recv(raw))
-        except asyncio.TimeoutError:
-            pass
+            # Wait for setBreakpoints response
+            await self._wait_for(lambda m: _is_response(m, "setBreakpoints"), collect_output=False)
         log.info("_set_breakpoints: done")
 
     async def _configuration_done(self) -> None:
