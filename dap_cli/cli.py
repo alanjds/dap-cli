@@ -23,8 +23,15 @@ import sys
 from typing import Optional
 
 import click
+import logging
+from logging import getLogger
 
 from .session import DAPSession
+
+
+logger = getLogger(__name__)
+logger.setLevel('DEBUG')
+logging.basicConfig()
 
 
 def _out(data: dict) -> None:
@@ -106,9 +113,11 @@ def attach(host, port, timeout, breakpoints):
 
     Prints JSON with: stopped, reason, threadId, file, line, frameId, output.
     """
+    logger.info('Starting to attach')
     parsed: list[tuple[str, int]] = []
     for bp in breakpoints:
         try:
+            logger.info('Setting breakpoint: %s', bp)
             f, ln = bp.rsplit(":", 1)
             parsed.append((f, int(ln)))
         except ValueError:
@@ -116,8 +125,10 @@ def attach(host, port, timeout, breakpoints):
 
     async def _run_attach():
         async with DAPSession(host, port, timeout) as s:
+            logger.info('Attarching')
             await s.attach_and_configure(parsed)
             ev, output = await s.wait_for_stop()
+            logger.info('Attached')
             body = getattr(ev, "body", None)
             thread_id = getattr(body, "threadId", 1) if body else 1
             file, line, frame_id = await s.get_location(thread_id)
