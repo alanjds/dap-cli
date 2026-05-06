@@ -79,7 +79,8 @@ class DAPSession:
     async def __aexit__(self, *_):
         if self._client and self._writer:
             try:
-                data = self._client.disconnect()
+                self._client.disconnect()
+                data = self._client.send()
                 if data:
                     self._writer.write(data)
                     await self._writer.drain()
@@ -143,7 +144,8 @@ class DAPSession:
         await self._wait_for(lambda m: _is_event(m, "initialized"))
 
     async def _attach(self) -> None:
-        data = self._client.attach()
+        self._client.attach()
+        data = self._client.send()
         await self._send(data)
         # Drain briefly — some adapters send AttachResponse, others don't
         try:
@@ -158,10 +160,11 @@ class DAPSession:
         for f, line in breakpoints:
             by_file.setdefault(f, []).append(line)
         for filepath, lines in by_file.items():
-            data = self._client.set_breakpoints(
+            self._client.set_breakpoints(
                 source={"path": filepath},
                 breakpoints=[{"line": ln} for ln in lines],
             )
+            data = self._client.send()
             await self._send(data)
         # drain responses
         try:
@@ -172,7 +175,8 @@ class DAPSession:
             pass
 
     async def _configuration_done(self) -> None:
-        data = self._client.configuration_done()
+        self._client.configuration_done()
+        data = self._client.send()
         await self._send(data)
 
     # ------------------------------------------------------------------ #
@@ -198,7 +202,8 @@ class DAPSession:
 
     async def get_location(self, thread_id: int) -> tuple[str, int, int]:
         """Returns (file, line, frame_id) for the top frame of thread_id."""
-        data = self._client.stack_trace(threadId=thread_id, startFrame=0, levels=1)
+        self._client.stack_trace(threadId=thread_id, startFrame=0, levels=1)
+        data = self._client.send()
         await self._send(data)
         msg, _ = await self._wait_for(lambda m: _is_response(m, "stackTrace"))
         frames = _get(msg, "body", "stackFrames", default=[])
@@ -213,7 +218,8 @@ class DAPSession:
         )
 
     async def get_stack(self, thread_id: int, levels: int = 10) -> list[dict]:
-        data = self._client.stack_trace(threadId=thread_id, startFrame=0, levels=levels)
+        self._client.stack_trace(threadId=thread_id, startFrame=0, levels=levels)
+        data = self._client.send()
         await self._send(data)
         msg, _ = await self._wait_for(lambda m: _is_response(m, "stackTrace"))
         frames = _get(msg, "body", "stackFrames", default=[])
@@ -228,7 +234,8 @@ class DAPSession:
         return result
 
     async def get_variables(self, frame_id: int) -> list[dict]:
-        data = self._client.scopes(frameId=frame_id)
+        self._client.scopes(frameId=frame_id)
+        data = self._client.send()
         await self._send(data)
         msg, _ = await self._wait_for(lambda m: _is_response(m, "scopes"))
         scopes = _get(msg, "body", "scopes", default=[])
@@ -237,7 +244,8 @@ class DAPSession:
         ref = _get(scopes[0], "variablesReference", default=0)
         if not ref:
             return []
-        data = self._client.variables(variablesReference=ref)
+        self._client.variables(variablesReference=ref)
+        data = self._client.send()
         await self._send(data)
         msg, _ = await self._wait_for(lambda m: _is_response(m, "variables"))
         variables = _get(msg, "body", "variables", default=[])
@@ -251,15 +259,17 @@ class DAPSession:
         ]
 
     async def evaluate(self, expression: str, frame_id: int) -> Any:
-        data = self._client.evaluate(
+        self._client.evaluate(
             expression=expression, frameId=frame_id, context="repl"
         )
+        data = self._client.send()
         await self._send(data)
         msg, _ = await self._wait_for(lambda m: _is_response(m, "evaluate"))
         return _get(msg, "body", "result", default=None)
 
     async def get_threads(self) -> list[dict]:
-        data = self._client.threads()
+        self._client.threads()
+        data = self._client.send()
         await self._send(data)
         msg, _ = await self._wait_for(lambda m: _is_response(m, "threads"))
         threads = _get(msg, "body", "threads", default=[])
@@ -269,21 +279,25 @@ class DAPSession:
         ]
 
     async def step_over(self, thread_id: int) -> tuple[Any, list[str]]:
-        data = self._client.next(threadId=thread_id)
+        self._client.next(threadId=thread_id)
+        data = self._client.send()
         await self._send(data)
         return await self.wait_for_stop()
 
     async def step_in(self, thread_id: int) -> tuple[Any, list[str]]:
-        data = self._client.step_in(threadId=thread_id)
+        self._client.step_in(threadId=thread_id)
+        data = self._client.send()
         await self._send(data)
         return await self.wait_for_stop()
 
     async def step_out(self, thread_id: int) -> tuple[Any, list[str]]:
-        data = self._client.step_out(threadId=thread_id)
+        self._client.step_out(threadId=thread_id)
+        data = self._client.send()
         await self._send(data)
         return await self.wait_for_stop()
 
     async def continue_execution(self, thread_id: int) -> tuple[Any, list[str]]:
-        data = self._client.continue_execution(threadId=thread_id)
+        self._client.continue_execution(threadId=thread_id)
+        data = self._client.send()
         await self._send(data)
         return await self.wait_for_stop()
