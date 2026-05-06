@@ -169,7 +169,7 @@ class DAPSession:
 
     async def _attach(self) -> None:
         log.info("_attach: sending attach, waiting for initialized event from adapter")
-        self._client.attach()
+        self._client.attach(arguments={})
         data = self._client.send()
         await self._send(data)
         # Per DAP spec, the adapter sends the 'initialized' event after processing
