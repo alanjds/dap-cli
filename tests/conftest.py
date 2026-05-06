@@ -18,12 +18,20 @@ import json
 import os
 import socket
 import struct
+import subprocess
+import sys
 import threading
+import time
 from pathlib import Path
 from typing import Generator
 from unittest.mock import AsyncMock, MagicMock, patch
+import logging
+from logging import getLogger
 
 import pytest
+
+
+logger = getLogger(__name__)
 
 # ------------------------------------------------------------------ #
 # DAP TCP stub server
@@ -261,6 +269,88 @@ class DAPStubServer:
 # ------------------------------------------------------------------ #
 # Fixtures
 # ------------------------------------------------------------------ #
+
+# ------------------------------------------------------------------ #
+# Live debugpy fixture
+# ------------------------------------------------------------------ #
+
+_FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture
+def debugpy_server() -> Generator[int, None, None]:
+    """
+    Start a real debugpy process on a random free port and yield the port number.
+
+    The process runs ``tests/fixtures/target.py`` with ``--wait-for-client``,
+    so it will pause and wait for the DAP client to connect before executing.
+    The fixture waits until debugpy is actually accepting TCP connections before
+    yielding, ensuring the port is ready.
+    """
+    # Pick a free port by binding briefly then releasing
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        logger.info('Starting debugpy on port %s', port)
+
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-Xfrozen_modules=off",
+            "-m", "debugpy",
+            "--listen", f"127.0.0.1:{port}",
+            "--wait-for-client",
+            str(_FIXTURES / "target.py"),
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    logger.info('Process debugpy pid=%s', proc.pid)
+
+    # Wait up to 10 s for debugpy to start listening.
+    # We check /proc/net/tcp to avoid connecting to the port (which would
+    # disrupt debugpy's --wait-for-client state).
+    def _port_is_listening(p: int) -> bool:
+        hex_port = format(p, "04X")
+        try:
+            with open("/proc/net/tcp") as f:
+                for line in f:
+                    cols = line.split()
+                    # cols[1] = local_addr (HEX_IP:HEX_PORT), cols[3] = state
+                    # state 0A = TCP_LISTEN
+                    if len(cols) > 3 and cols[1].endswith(f":{hex_port}") and cols[3] == "0A":
+                        logger.debug('Checking port open: %s OPEN', p)
+                        return True
+        except OSError:
+            pass
+        logger.debug('Checking port open: %s CLOSED', p)
+        return False
+
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        if _port_is_listening(port):
+            break
+        if proc.poll() is not None:
+            raise RuntimeError(f"debugpy exited early (code={proc.returncode})")
+        time.sleep(0.05)
+    else:
+        proc.terminate()
+        proc.wait(timeout=3)
+        raise RuntimeError(f"debugpy did not start on port {port}")
+
+    logger.info('Debugpy ready on port: %s', port)
+    yield port
+
+    logger.info('Debugpy should terminate: pid=%s', proc.pid)
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        logger.info('Debugpy should be KILLed: pid=%s', proc.pid)
+        proc.kill()
+        proc.wait()
+    logger.info('Debugpy should be dead: pid=%s', proc.pid)
+
 
 @pytest.fixture
 def stub_python() -> Generator[DAPStubServer, None, None]:

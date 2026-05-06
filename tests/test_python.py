@@ -276,26 +276,26 @@ def test_cli_connection_refused():
 # Live tests (require debugpy running, used to record VCR cassettes)
 # ------------------------------------------------------------------ #
 
-@pytest.mark.live
-@pytest.mark.vcr_tcp(host="127.0.0.1", port=5679)
-async def test_live_python_attach_and_step(vcr_tcp):
+@pytest.mark.live_debugpy
+async def test_live_python_attach_and_step(debugpy_server: int):
     """
-    Record:
-        python -m debugpy --listen 5679 --wait-for-client \\
-            tests/fixtures/target.py
-        pytest --vcr-tcp-record=all -m live tests/test_python.py::test_live_python_attach_and_step
+    Requires a live debugpy instance, which is started automatically by the
+    ``debugpy_server`` fixture on a random free port running
+    ``tests/fixtures/target.py``.
 
-    Replay (cassette present, no adapter needed):
-        pytest tests/test_python.py::test_live_python_attach_and_step
+    Run with:
+        pytest -m live_debugpy tests/test_python.py::test_live_python_attach_and_step
     """
-    async with DAPSession("127.0.0.1", 5679, timeout=10) as s:
+    port = debugpy_server
+    async with DAPSession("127.0.0.1", port, timeout=15) as s:
         await s.attach_and_configure(
-            breakpoints=[("tests/fixtures/target.py", 11)]
+            breakpoints=[(str(FIXTURES / "target.py"), 11)]
         )
         ev, output = await s.wait_for_stop()
         body = getattr(ev, "body", None) or {}
         assert (body.get("reason") if isinstance(body, dict) else body.reason) == "breakpoint"
-        file, line, frame_id = await s.get_location(body.get("threadId") if isinstance(body, dict) else body.threadId)
+        thread_id = body.get("threadId") if isinstance(body, dict) else body.threadId
+        file, line, frame_id = await s.get_location(thread_id)
         assert "target.py" in file
         assert line == 11
 
@@ -303,7 +303,8 @@ async def test_live_python_attach_and_step(vcr_tcp):
         names = [v["name"] for v in variables]
         assert "x" in names
 
-        ev2, _ = await s.step_over(body.get("threadId") if isinstance(body, dict) else body.threadId)
+        ev2, _ = await s.step_over(thread_id)
         body2 = getattr(ev2, "body", None) or {}
-        _, line2, _ = await s.get_location(body2.get("threadId") if isinstance(body2, dict) else body2.threadId)
+        thread_id2 = body2.get("threadId") if isinstance(body2, dict) else body2.threadId
+        _, line2, _ = await s.get_location(thread_id2)
         assert line2 == 12
