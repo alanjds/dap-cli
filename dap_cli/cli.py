@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
+from pathlib import Path
 from typing import Optional
 
 import click
@@ -119,7 +121,9 @@ def attach(host, port, timeout, breakpoints):
         try:
             logger.info('Setting breakpoint: %s', bp)
             f, ln = bp.rsplit(":", 1)
-            parsed.append((f, int(ln)))
+            resolved_path = Path(f).resolve()
+            logger.debug('resolved_path=%s', resolved_path)
+            parsed.append((str(resolved_path), int(ln)))
         except ValueError:
             _err(f"invalid breakpoint format '{bp}', expected FILE:LINE")
 

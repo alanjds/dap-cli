@@ -110,7 +110,7 @@ class DAPSession:
         except asyncio.TimeoutError:
             return []
         if not data:
-            return []
+            raise EOFError("DAP adapter closed the connection")
         return list(self._client.recv(data))
 
     async def _wait_for(self, predicate, collect_output=True) -> tuple[Any, list[str]]:
