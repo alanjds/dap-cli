@@ -1,11 +1,10 @@
 """
-dap-cli — stateless DAP client for agentic step-debugging.
+dap-cli — Daemon-based DAP client for agentic step-debugging.
 
-Each invocation:
-  1. Opens TCP connection to the DAP adapter
-  2. Performs the requested operation
-  3. Prints JSON to stdout
-  4. Closes connection
+Architecture:
+  - A persistent daemon maintains connections to debug adapters
+  - Each CLI invocation communicates with the daemon via Unix socket
+  - This allows multi-step debugging sessions across independent CLI calls
 
 Exit codes: 0 = ok, 1 = error, 2 = timeout
 
@@ -21,6 +20,7 @@ import asyncio
 import json
 import os
 import sys
+import subprocess
 from pathlib import Path
 from typing import Optional
 
@@ -28,6 +28,8 @@ import click
 import logging
 from logging import getLogger
 
+from .daemon import DAPDaemon
+from .daemon_client import DaemonClient
 from .session import DAPSession
 
 
@@ -52,23 +54,10 @@ def _run(coro):
         _err(f"timeout: {e}", code=2)
     except ConnectionRefusedError as e:
         _err(f"connection refused: {e}")
+    except RuntimeError as e:
+        _err(str(e))
     except Exception as e:
         _err(str(e))
-
-
-def _stopped_to_dict(ev, output: list[str], file: str, line: int, frame_id: int) -> dict:
-    body = getattr(ev, "body", None) or {}
-    reason = body.get("reason", "unknown") if isinstance(body, dict) else getattr(body, "reason", "unknown")
-    thread_id = body.get("threadId", None) if isinstance(body, dict) else getattr(body, "threadId", None)
-    return {
-        "stopped": True,
-        "reason": reason,
-        "threadId": thread_id,
-        "file": file,
-        "line": line,
-        "frameId": frame_id,
-        "output": output,
-    }
 
 
 # ------------------------------------------------------------------ #
@@ -94,7 +83,58 @@ def global_opts(f):
 
 @click.group()
 def cli():
-    """Stateless DAP client for agentic step-debugging."""
+    """Daemon-based DAP client for agentic step-debugging."""
+
+
+# ------------------------------------------------------------------ #
+# daemon — manage daemon process
+# ------------------------------------------------------------------ #
+
+@cli.group("daemon")
+def daemon_group():
+    """Manage the dap-cli daemon."""
+
+
+@daemon_group.command("start")
+@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--port", default=5678, show_default=True, type=int)
+def daemon_start(host, port):
+    """Start the daemon for a specific adapter."""
+    if DAPDaemon.is_running(host, port):
+        click.echo(f"Daemon already running for {host}:{port}")
+        return
+
+    async def _start():
+        daemon = DAPDaemon(host, port)
+        try:
+            await daemon.start()
+        except KeyboardInterrupt:
+            await daemon.stop()
+
+    try:
+        _run(_start())
+    except KeyboardInterrupt:
+        click.echo("Daemon stopped")
+
+
+@daemon_group.command("stop")
+@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--port", default=5678, show_default=True, type=int)
+def daemon_stop(host, port):
+    """Stop the daemon for a specific adapter."""
+    lock_file = DAPDaemon.get_lock_file(host, port)
+    if not lock_file.exists():
+        click.echo(f"No daemon running for {host}:{port}")
+        return
+
+    try:
+        pid = int(lock_file.read_text().strip())
+        os.kill(pid, 15)  # SIGTERM
+        click.echo(f"Sent SIGTERM to daemon (PID {pid})")
+    except (ValueError, ProcessLookupError) as e:
+        click.echo(f"Error stopping daemon: {e}")
+        if lock_file.exists():
+            lock_file.unlink()
 
 
 # ------------------------------------------------------------------ #
@@ -128,15 +168,11 @@ def attach(host, port, timeout, breakpoints):
             _err(f"invalid breakpoint format '{bp}', expected FILE:LINE")
 
     async def _run_attach():
-        async with DAPSession(host, port, timeout) as s:
-            logger.info('Attarching')
-            await s.attach_and_configure(parsed)
-            ev, output = await s.wait_for_stop()
-            logger.info('Attached')
-            body = getattr(ev, "body", None) or {}
-            thread_id = body.get("threadId", 1) if isinstance(body, dict) else getattr(body, "threadId", 1)
-            file, line, frame_id = await s.get_location(thread_id)
-            return _stopped_to_dict(ev, output, file, line, frame_id)
+        client = DaemonClient(host, port)
+        logger.info('Attaching via daemon')
+        result = await client.attach(breakpoints=parsed)
+        logger.info('Attached')
+        return result
 
     _out(_run(_run_attach()))
 
@@ -153,14 +189,8 @@ def step_over(host, port, timeout, thread_id, frame_id):
     """Step over (next). Requires --thread from previous stopped event."""
 
     async def _go():
-        async with DAPSession(host, port, timeout) as s:
-            await s.attach_and_configure()
-            await s.wait_for_stop()  # consume initial stopped state
-            ev, output = await s.step_over(thread_id)
-            body = getattr(ev, "body", None) or {}
-            tid = body.get("threadId", thread_id) if isinstance(body, dict) else getattr(body, "threadId", thread_id)
-            file, line, fid = await s.get_location(tid)
-            return _stopped_to_dict(ev, output, file, line, fid)
+        client = DaemonClient(host, port)
+        return await client.step_over(thread_id)
 
     _out(_run(_go()))
 
@@ -176,14 +206,8 @@ def step_in(host, port, timeout, thread_id):
     """Step into the next function call."""
 
     async def _go():
-        async with DAPSession(host, port, timeout) as s:
-            await s.attach_and_configure()
-            await s.wait_for_stop()  # consume initial stopped state
-            ev, output = await s.step_in(thread_id)
-            body = getattr(ev, "body", None) or {}
-            tid = body.get("threadId", thread_id) if isinstance(body, dict) else getattr(body, "threadId", thread_id)
-            file, line, fid = await s.get_location(tid)
-            return _stopped_to_dict(ev, output, file, line, fid)
+        client = DaemonClient(host, port)
+        return await client.step_in(thread_id)
 
     _out(_run(_go()))
 
@@ -199,14 +223,8 @@ def step_out(host, port, timeout, thread_id):
     """Step out of the current function."""
 
     async def _go():
-        async with DAPSession(host, port, timeout) as s:
-            await s.attach_and_configure()
-            await s.wait_for_stop()  # consume initial stopped state
-            ev, output = await s.step_out(thread_id)
-            body = getattr(ev, "body", None) or {}
-            tid = body.get("threadId", thread_id) if isinstance(body, dict) else getattr(body, "threadId", thread_id)
-            file, line, fid = await s.get_location(tid)
-            return _stopped_to_dict(ev, output, file, line, fid)
+        client = DaemonClient(host, port)
+        return await client.step_out(thread_id)
 
     _out(_run(_go()))
 
@@ -222,18 +240,8 @@ def continue_cmd(host, port, timeout, thread_id):
     """Continue execution until next breakpoint or termination."""
 
     async def _go():
-        async with DAPSession(host, port, timeout) as s:
-            await s.attach_and_configure()
-            await s.wait_for_stop()  # consume initial stopped state
-            ev, output = await s.continue_execution(thread_id)
-            body = getattr(ev, "body", None) or {}
-            ev_name = getattr(ev, "event", None)
-            if ev_name in ("terminated", "exited"):
-                code = body.get("exitCode", None) if isinstance(body, dict) else getattr(body, "exitCode", None)
-                return {"stopped": False, "terminated": True, "exitCode": code, "output": output}
-            tid = body.get("threadId", thread_id) if isinstance(body, dict) else getattr(body, "threadId", thread_id)
-            file, line, fid = await s.get_location(tid)
-            return _stopped_to_dict(ev, output, file, line, fid)
+        client = DaemonClient(host, port)
+        return await client.continue_execution(thread_id)
 
     _out(_run(_go()))
 
@@ -250,10 +258,8 @@ def variables(host, port, timeout, thread_id, frame_id):
     """Get local variables for a frame. Requires --thread and --frame."""
 
     async def _go():
-        async with DAPSession(host, port, timeout) as s:
-            await s.attach_and_configure()
-            vars_ = await s.get_variables(frame_id)
-            return {"variables": vars_}
+        client = DaemonClient(host, port)
+        return await client.get_variables(frame_id)
 
     _out(_run(_go()))
 
@@ -271,10 +277,8 @@ def evaluate(host, port, timeout, thread_id, frame_id, expression):
     """Evaluate an expression in the context of a frame."""
 
     async def _go():
-        async with DAPSession(host, port, timeout) as s:
-            await s.attach_and_configure()
-            result = await s.evaluate(expression, frame_id)
-            return {"expression": expression, "result": result}
+        client = DaemonClient(host, port)
+        return await client.evaluate(expression, frame_id)
 
     _out(_run(_go()))
 
@@ -291,10 +295,8 @@ def stack(host, port, timeout, thread_id, levels):
     """Get the call stack for a thread."""
 
     async def _go():
-        async with DAPSession(host, port, timeout) as s:
-            await s.attach_and_configure()
-            frames = await s.get_stack(thread_id, levels)
-            return {"stack": frames}
+        client = DaemonClient(host, port)
+        return await client.get_stack(thread_id, levels)
 
     _out(_run(_go()))
 
@@ -309,10 +311,8 @@ def threads(host, port, timeout):
     """List active threads."""
 
     async def _go():
-        async with DAPSession(host, port, timeout) as s:
-            await s.attach_and_configure()
-            ts = await s.get_threads()
-            return {"threads": ts}
+        client = DaemonClient(host, port)
+        return await client.get_threads()
 
     _out(_run(_go()))
 
