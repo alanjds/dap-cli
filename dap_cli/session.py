@@ -147,10 +147,12 @@ class DAPSession:
                     if text:
                         output.append(text.rstrip("\n"))
                 if predicate(msg):
+                    log.debug("_wait_for: predicate matched on %s", getattr(msg, "event", "?"))
                     return msg, output
             # flush any bytes the client queued in response to received messages
             pending = self._client.send()
             if pending:
+                log.debug("_wait_for: flushing %d pending byte(s)", len(pending))
                 await self._send(pending)
 
     # ------------------------------------------------------------------ #
@@ -159,11 +161,14 @@ class DAPSession:
 
     async def _initialize(self) -> None:
         """Send initialize request and wait for initialized event."""
+        log.info("_initialize: sending initialize, waiting for initialized")
         data = self._client.send()  # queues the initialize request
         await self._send(data)
         await self._wait_for(lambda m: _is_event(m, "initialized"))
+        log.info("_initialize: done")
 
     async def _attach(self) -> None:
+        log.info("_attach: sending attach, waiting for initialized event from adapter")
         self._client.attach()
         data = self._client.send()
         await self._send(data)
@@ -174,10 +179,12 @@ class DAPSession:
         log.info("_attach: done")
 
     async def _set_breakpoints(self, breakpoints: list[tuple[str, int]]) -> None:
+        log.info("_set_breakpoints: setting %d breakpoint(s): %s", len(breakpoints), breakpoints)
         by_file: dict[str, list[int]] = {}
         for f, line in breakpoints:
             by_file.setdefault(f, []).append(line)
         for filepath, lines in by_file.items():
+            log.debug("_set_breakpoints: %s lines=%s", filepath, lines)
             self._client.set_breakpoints(
                 source={"path": filepath},
                 breakpoints=[{"line": ln} for ln in lines],
@@ -191,11 +198,14 @@ class DAPSession:
                 list(self._client.recv(raw))
         except asyncio.TimeoutError:
             pass
+        log.info("_set_breakpoints: done")
 
     async def _configuration_done(self) -> None:
+        log.info("_configuration_done: sending configurationDone")
         self._client.configuration_done()
         data = self._client.send()
         await self._send(data)
+        log.info("_configuration_done: done")
 
     # ------------------------------------------------------------------ #
     # Public high-level operations
@@ -208,23 +218,29 @@ class DAPSession:
         """
         Full handshake: initialize -> attach -> [set breakpoints] -> configurationDone.
         """
+        log.info("attach_and_configure: start (breakpoints=%s)", breakpoints)
         await self._initialize()
         await self._attach()
         if breakpoints:
             await self._set_breakpoints(breakpoints)
         await self._configuration_done()
+        log.info("attach_and_configure: done")
 
     async def wait_for_stop(self) -> tuple[Any, list[str]]:
         """Block until stopped, terminated, or exited event."""
-        return await self._wait_for(lambda m: _is_stopped(m) or _is_terminated(m))
+        log.info("wait_for_stop: waiting for stopped/terminated event")
+        ev, output = await self._wait_for(lambda m: _is_stopped(m) or _is_terminated(m))
+        log.info("wait_for_stop: got event=%s", getattr(ev, "event", "?"))
+        return ev, output
 
     async def get_location(self, thread_id: int) -> tuple[str, int, int]:
         """Returns (file, line, frame_id) for the top frame of thread_id."""
+        log.info("get_location: thread_id=%s", thread_id)
         self._client.stack_trace(threadId=thread_id, startFrame=0, levels=1)
         data = self._client.send()
         await self._send(data)
         msg, _ = await self._wait_for(lambda m: _is_response(m, "stackTrace"))
-        frames = _get(msg, "body", "stackFrames", default=[])
+        frames = _get(msg, "body", "body", "stackFrames", default=[])
         if not frames:
             return ("", 0, 0)
         top = frames[0]

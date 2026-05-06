@@ -37,8 +37,8 @@ async def test_attach_gets_stopped_event(stub_python: DAPStubServer):
         ev, output = await s.wait_for_stop()
         body = getattr(ev, "body", None)
         assert body is not None
-        assert getattr(body, "reason", None) == "breakpoint"
-        assert getattr(body, "threadId", None) == 1
+        assert (body.get("reason") if isinstance(body, dict) else getattr(body, "reason", None)) == "breakpoint"
+        assert (body.get("threadId") if isinstance(body, dict) else getattr(body, "threadId", None)) == 1
 
 
 async def test_attach_with_breakpoint(stub_python: DAPStubServer):
@@ -47,7 +47,7 @@ async def test_attach_with_breakpoint(stub_python: DAPStubServer):
         await s.attach_and_configure(bps)
         ev, _ = await s.wait_for_stop()
         body = getattr(ev, "body", None)
-        assert getattr(body, "reason", None) == "breakpoint"
+        assert (body.get("reason") if isinstance(body, dict) else getattr(body, "reason", None)) == "breakpoint"
 
 
 async def test_get_location(stub_python: DAPStubServer):
@@ -110,7 +110,7 @@ async def test_step_over(stub_python: DAPStubServer):
         await s.wait_for_stop()
         ev, _ = await s.step_over(thread_id=1)
         body = getattr(ev, "body", None)
-        assert getattr(body, "reason", None) == "step"
+        assert (body.get("reason") if isinstance(body, dict) else getattr(body, "reason", None)) == "step"
 
 
 async def test_step_in(stub_python: DAPStubServer):
@@ -119,7 +119,7 @@ async def test_step_in(stub_python: DAPStubServer):
         await s.wait_for_stop()
         ev, _ = await s.step_in(thread_id=1)
         body = getattr(ev, "body", None)
-        assert getattr(body, "reason", None) == "step"
+        assert (body.get("reason") if isinstance(body, dict) else getattr(body, "reason", None)) == "step"
 
 
 async def test_step_out(stub_python: DAPStubServer):
@@ -128,7 +128,7 @@ async def test_step_out(stub_python: DAPStubServer):
         await s.wait_for_stop()
         ev, _ = await s.step_out(thread_id=1)
         body = getattr(ev, "body", None)
-        assert getattr(body, "reason", None) == "step"
+        assert (body.get("reason") if isinstance(body, dict) else getattr(body, "reason", None)) == "step"
 
 
 async def test_continue(stub_python: DAPStubServer):
@@ -138,7 +138,7 @@ async def test_continue(stub_python: DAPStubServer):
         ev, output = await s.continue_execution(thread_id=1)
         # stub hits another breakpoint
         body = getattr(ev, "body", None)
-        assert getattr(body, "reason", None) in ("breakpoint", "step")
+        assert (body.get("reason") if isinstance(body, dict) else getattr(body, "reason", None)) in ("breakpoint", "step")
 
 
 async def test_location_advances_after_step(stub_python: DAPStubServer):
@@ -293,9 +293,9 @@ async def test_live_python_attach_and_step(vcr_tcp):
             breakpoints=[("tests/fixtures/target.py", 11)]
         )
         ev, output = await s.wait_for_stop()
-        body = ev.body
-        assert body.reason == "breakpoint"
-        file, line, frame_id = await s.get_location(body.threadId)
+        body = getattr(ev, "body", None) or {}
+        assert (body.get("reason") if isinstance(body, dict) else body.reason) == "breakpoint"
+        file, line, frame_id = await s.get_location(body.get("threadId") if isinstance(body, dict) else body.threadId)
         assert "target.py" in file
         assert line == 11
 
@@ -303,6 +303,7 @@ async def test_live_python_attach_and_step(vcr_tcp):
         names = [v["name"] for v in variables]
         assert "x" in names
 
-        ev2, _ = await s.step_over(body.threadId)
-        _, line2, _ = await s.get_location(ev2.body.threadId)
+        ev2, _ = await s.step_over(body.get("threadId") if isinstance(body, dict) else body.threadId)
+        body2 = getattr(ev2, "body", None) or {}
+        _, line2, _ = await s.get_location(body2.get("threadId") if isinstance(body2, dict) else body2.threadId)
         assert line2 == 12
