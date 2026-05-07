@@ -155,7 +155,7 @@ async def test_location_advances_after_step(stub_python: DAPStubServer):
 # CLI tests (Click runner, stub)
 # ------------------------------------------------------------------ #
 
-def test_cli_attach_json(stub_python: DAPStubServer):
+def test_cli_attach_json(stub_python: DAPStubServer, daemon):
     runner = CliRunner()
     result = runner.invoke(cli, [
         "attach",
@@ -171,40 +171,41 @@ def test_cli_attach_json(stub_python: DAPStubServer):
     assert "frameId" in data
 
 
-def test_cli_variables(stub_python: DAPStubServer):
+def test_cli_variables(stub_python: DAPStubServer, daemon):
     runner = CliRunner()
     # First attach to get thread/frame
     r = runner.invoke(cli, [
         "attach", "--host", "127.0.0.1", "--port", str(stub_python.actual_port),
     ])
+    assert r.exit_code == 0, r.output
     first = json.loads(r.output)
     thread_id = first["threadId"]
     frame_id = first["frameId"]
 
-    # New stub for variables call
-    srv2 = DAPStubServer()
-    srv2._file = stub_python._file
-    srv2._line = stub_python._line
-    srv2.start()
-    try:
-        r2 = runner.invoke(cli, [
-            "variables",
-            "--host", "127.0.0.1",
-            "--port", str(srv2.actual_port),
-            "--thread", str(thread_id),
-            "--frame", str(frame_id),
-        ])
-        assert r2.exit_code == 0, r2.output
-        data2 = json.loads(r2.output)
-        assert "variables" in data2
-        names = [v["name"] for v in data2["variables"]]
-        assert "x" in names
-    finally:
-        srv2.stop()
+    # Use the same stub for variables call (daemon caches sessions)
+    r2 = runner.invoke(cli, [
+        "variables",
+        "--host", "127.0.0.1",
+        "--port", str(stub_python.actual_port),
+        "--thread", str(thread_id),
+        "--frame", str(frame_id),
+    ])
+    assert r2.exit_code == 0, r2.output
+    data2 = json.loads(r2.output)
+    assert "variables" in data2
+    names = [v["name"] for v in data2["variables"]]
+    assert "x" in names
 
 
-def test_cli_step_over(stub_python: DAPStubServer):
+def test_cli_step_over(stub_python: DAPStubServer, daemon):
     runner = CliRunner()
+    # First attach to initialize the session
+    runner.invoke(cli, [
+        "attach",
+        "--host", "127.0.0.1",
+        "--port", str(stub_python.actual_port),
+    ])
+    # Now step-over on the same session
     result = runner.invoke(cli, [
         "step-over",
         "--host", "127.0.0.1",
@@ -217,7 +218,7 @@ def test_cli_step_over(stub_python: DAPStubServer):
     assert data["reason"] == "step"
 
 
-def test_cli_evaluate(stub_python: DAPStubServer):
+def test_cli_evaluate(stub_python: DAPStubServer, daemon):
     runner = CliRunner()
     result = runner.invoke(cli, [
         "evaluate",
@@ -233,7 +234,7 @@ def test_cli_evaluate(stub_python: DAPStubServer):
     assert data["expression"] == "x + y"
 
 
-def test_cli_threads(stub_python: DAPStubServer):
+def test_cli_threads(stub_python: DAPStubServer, daemon):
     runner = CliRunner()
     result = runner.invoke(cli, [
         "threads",
@@ -246,7 +247,7 @@ def test_cli_threads(stub_python: DAPStubServer):
     assert len(data["threads"]) >= 1
 
 
-def test_cli_stack(stub_python: DAPStubServer):
+def test_cli_stack(stub_python: DAPStubServer, daemon):
     runner = CliRunner()
     result = runner.invoke(cli, [
         "stack",

@@ -9,6 +9,7 @@ requires-python = ">=3.11"
 dependencies = [
     "click>=8.1",
     "dap-python>=1.0.1",
+    "platformdirs>=4.0",
 ]
 
 [project.optional-dependencies]
@@ -25,6 +26,10 @@ dap-cli = "dap_cli.cli:cli"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+markers = [
+    "live_debugpy: requires a live debugpy/Python DAP adapter (auto-started by fixture)",
+    "live_rust: requires a live codelldb/Rust DAP adapter",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]

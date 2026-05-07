@@ -42,8 +42,8 @@ async def test_rust_attach_gets_stopped(stub_rust: DAPStubServer):
         await s.attach_and_configure()
         ev, _ = await s.wait_for_stop()
         body = getattr(ev, "body", None)
-        assert getattr(body, "reason", None) == "breakpoint"
-        assert getattr(body, "threadId", None) == 1
+        assert (body.get("reason") if isinstance(body, dict) else getattr(body, "reason", None)) == "breakpoint"
+        assert (body.get("threadId") if isinstance(body, dict) else getattr(body, "threadId", None)) == 1
 
 
 async def test_rust_location(stub_rust: DAPStubServer):
@@ -74,7 +74,7 @@ async def test_rust_step_over(stub_rust: DAPStubServer):
         await s.wait_for_stop()
         ev, _ = await s.step_over(thread_id=1)
         body = getattr(ev, "body", None)
-        assert getattr(body, "reason", None) == "step"
+        assert (body.get("reason") if isinstance(body, dict) else getattr(body, "reason", None)) == "step"
 
 
 async def test_rust_step_in(stub_rust: DAPStubServer):
@@ -83,7 +83,7 @@ async def test_rust_step_in(stub_rust: DAPStubServer):
         await s.wait_for_stop()
         ev, _ = await s.step_in(thread_id=1)
         body = getattr(ev, "body", None)
-        assert getattr(body, "reason", None) == "step"
+        assert (body.get("reason") if isinstance(body, dict) else getattr(body, "reason", None)) == "step"
 
 
 async def test_rust_evaluate(stub_rust: DAPStubServer):
@@ -118,7 +118,7 @@ async def test_rust_location_advances_after_step(stub_rust: DAPStubServer):
 # CLI tests (Rust flavour)
 # ------------------------------------------------------------------ #
 
-def test_cli_rust_attach(stub_rust: DAPStubServer):
+def test_cli_rust_attach(stub_rust: DAPStubServer, daemon):
     runner = CliRunner()
     result = runner.invoke(cli, [
         "attach",
@@ -132,7 +132,7 @@ def test_cli_rust_attach(stub_rust: DAPStubServer):
     assert data["line"] == 13
 
 
-def test_cli_rust_step_over(stub_rust: DAPStubServer):
+def test_cli_rust_step_over(stub_rust: DAPStubServer, daemon):
     runner = CliRunner()
     result = runner.invoke(cli, [
         "step-over",
@@ -147,7 +147,7 @@ def test_cli_rust_step_over(stub_rust: DAPStubServer):
     assert data["line"] == 14  # stub advances by 1
 
 
-def test_cli_rust_evaluate(stub_rust: DAPStubServer):
+def test_cli_rust_evaluate(stub_rust: DAPStubServer, daemon):
     runner = CliRunner()
     result = runner.invoke(cli, [
         "evaluate",
@@ -162,7 +162,7 @@ def test_cli_rust_evaluate(stub_rust: DAPStubServer):
     assert "result" in data
 
 
-def test_cli_rust_variables(stub_rust: DAPStubServer):
+def test_cli_rust_variables(stub_rust: DAPStubServer, daemon):
     runner = CliRunner()
     result = runner.invoke(cli, [
         "variables",
@@ -183,24 +183,25 @@ def test_cli_rust_variables(stub_rust: DAPStubServer):
 # ------------------------------------------------------------------ #
 
 @pytest.mark.live_rust
-@pytest.mark.vcr_tcp(host="127.0.0.1", port=5680)
-async def test_live_rust_attach_and_step(vcr_tcp):
+async def test_live_rust_attach_and_step():
     """
-    Record:
-        codelldb --port 5680
-        pytest --vcr-tcp-record=all -m live_rust tests/test_rust.py::test_live_rust_attach_and_step
+    Requires a live codelldb instance on port 5680.
 
-    Replay (cassette present, no adapter needed):
-        pytest tests/test_rust.py::test_live_rust_attach_and_step
+    Start codelldb manually:
+        codelldb --port 5680
+
+    Then run:
+        pytest -m live_rust tests/test_rust.py::test_live_rust_attach_and_step
     """
     async with DAPSession("127.0.0.1", 5680, timeout=15) as s:
         await s.attach_and_configure(
             breakpoints=[(str(FIXTURES / "rust_target" / "src" / "main.rs"), 13)]
         )
         ev, output = await s.wait_for_stop()
-        body = ev.body
-        assert body.reason == "breakpoint"
-        file, line, frame_id = await s.get_location(body.threadId)
+        body = getattr(ev, "body", None) or {}
+        assert (body.get("reason") if isinstance(body, dict) else body.reason) == "breakpoint"
+        thread_id = body.get("threadId") if isinstance(body, dict) else body.threadId
+        file, line, frame_id = await s.get_location(thread_id)
         assert "main.rs" in file
         assert line == 13
 
@@ -208,6 +209,8 @@ async def test_live_rust_attach_and_step(vcr_tcp):
         names = [v["name"] for v in variables]
         assert "x" in names
 
-        ev2, _ = await s.step_over(body.threadId)
-        _, line2, _ = await s.get_location(ev2.body.threadId)
+        ev2, _ = await s.step_over(thread_id)
+        body2 = getattr(ev2, "body", None) or {}
+        thread_id2 = body2.get("threadId") if isinstance(body2, dict) else body2.threadId
+        _, line2, _ = await s.get_location(thread_id2)
         assert line2 == 14

@@ -96,16 +96,14 @@ def daemon_group():
 
 
 @daemon_group.command("start")
-@click.option("--host", default="127.0.0.1", show_default=True)
-@click.option("--port", default=5678, show_default=True, type=int)
-def daemon_start(host, port):
-    """Start the daemon for a specific adapter."""
-    if DAPDaemon.is_running(host, port):
-        click.echo(f"Daemon already running for {host}:{port}")
+def daemon_start():
+    """Start the daemon."""
+    if DAPDaemon.is_running():
+        click.echo("Daemon already running")
         return
 
     async def _start():
-        daemon = DAPDaemon(host, port)
+        daemon = DAPDaemon()
         try:
             await daemon.start()
         except KeyboardInterrupt:
@@ -118,13 +116,11 @@ def daemon_start(host, port):
 
 
 @daemon_group.command("stop")
-@click.option("--host", default="127.0.0.1", show_default=True)
-@click.option("--port", default=5678, show_default=True, type=int)
-def daemon_stop(host, port):
-    """Stop the daemon for a specific adapter."""
-    lock_file = DAPDaemon.get_lock_file(host, port)
+def daemon_stop():
+    """Stop the daemon."""
+    lock_file = DAPDaemon.LOCK_PATH
     if not lock_file.exists():
-        click.echo(f"No daemon running for {host}:{port}")
+        click.echo("No daemon running")
         return
 
     try:

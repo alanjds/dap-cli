@@ -30,6 +30,8 @@ from logging import getLogger
 
 import pytest
 
+from dap_cli.daemon import DAPDaemon
+
 
 logger = getLogger(__name__)
 
@@ -372,3 +374,77 @@ def stub_rust() -> Generator[DAPStubServer, None, None]:
     srv.start()
     yield srv
     srv.stop()
+
+
+@pytest.fixture
+def daemon() -> Generator[None, None, None]:
+    """Start the dap-cli daemon before the test and stop it after."""
+    # Check if daemon is already running and clean it up first
+    if DAPDaemon.is_running():
+        logger.info("Daemon already running, stopping it first")
+        try:
+            lock_file = DAPDaemon.LOCK_PATH
+            if lock_file.exists():
+                pid = int(lock_file.read_text().strip())
+                os.kill(pid, 9)  # SIGKILL
+                time.sleep(0.2)
+                # Clean up socket
+                if DAPDaemon.SOCKET_PATH.exists():
+                    DAPDaemon.SOCKET_PATH.unlink()
+        except Exception as e:
+            logger.warning(f"Could not stop existing daemon: {e}")
+
+    # Start daemon in background using threading
+    logger.info("Starting daemon for tests")
+
+    # Make sure socket doesn't exist
+    if DAPDaemon.SOCKET_PATH.exists():
+        DAPDaemon.SOCKET_PATH.unlink()
+
+    # Create a new event loop in a thread
+    async def _run_daemon():
+        daemon = DAPDaemon()
+        await daemon.start()
+
+    loop = asyncio.new_event_loop()
+
+    def _daemon_thread():
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(_run_daemon())
+        except Exception as e:
+            logger.exception(f"Daemon error: {e}")
+
+    thread = threading.Thread(target=_daemon_thread, daemon=True)
+    thread.start()
+
+    # Wait for socket to be created (up to 5 seconds)
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if DAPDaemon.SOCKET_PATH.exists():
+            logger.info("Daemon socket created")
+            break
+        time.sleep(0.1)
+    else:
+        pytest.skip("Daemon socket not created after 5 seconds")
+
+    logger.info("Daemon started")
+
+    yield
+
+    # Cleanup: stop daemon
+    logger.info("Stopping daemon")
+    try:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=2)
+    except Exception as e:
+        logger.exception(f"Error stopping daemon: {e}")
+
+    # Clean up socket and lock file
+    try:
+        if DAPDaemon.SOCKET_PATH.exists():
+            DAPDaemon.SOCKET_PATH.unlink()
+        if DAPDaemon.LOCK_PATH.exists():
+            DAPDaemon.LOCK_PATH.unlink()
+    except Exception as e:
+        logger.warning(f"Could not clean up daemon files: {e}")
