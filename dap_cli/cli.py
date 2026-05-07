@@ -34,8 +34,20 @@ from .session import DAPSession
 
 
 logger = getLogger(__name__)
-logger.setLevel('DEBUG')
-logging.basicConfig()
+
+
+def _configure_logging(verbosity: int) -> None:
+    """Configure logger based on verbosity level."""
+    if verbosity >= 2:
+        level = 'DEBUG'
+    elif verbosity >= 1:
+        level = 'INFO'
+    else:
+        # Check env var as fallback
+        level = os.getenv('LOG_LEVEL', 'WARNING')
+
+    logger.setLevel(level)
+    logging.basicConfig(level=level)
 
 
 def _out(data: dict) -> None:
@@ -82,8 +94,11 @@ def global_opts(f):
 # ------------------------------------------------------------------ #
 
 @click.group()
-def cli():
+@click.option('-v', '--verbose', 'verbosity', count=True,
+              help='Increase verbosity (-v for INFO, -vv for DEBUG)')
+def cli(verbosity):
     """Daemon-based DAP client for agentic step-debugging."""
+    _configure_logging(verbosity)
 
 
 # ------------------------------------------------------------------ #
