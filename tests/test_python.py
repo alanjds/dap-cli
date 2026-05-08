@@ -269,7 +269,9 @@ def test_cli_connection_refused():
         "--port", "19999",  # nothing listening
     ])
     assert result.exit_code != 0
-    data = json.loads(result.output)
+    # The last line is the JSON error; daemon start warning may precede it
+    json_line = result.output.strip().splitlines()[-1]
+    data = json.loads(json_line)
     assert "error" in data
 
 

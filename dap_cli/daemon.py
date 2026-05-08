@@ -77,6 +77,16 @@ class DAPDaemon:
             self.sessions[key] = session
         return self.sessions[key]
 
+    async def _remove_session(self, host: str, port: int) -> None:
+        """Close and remove a stale session from the cache."""
+        key = (host, port)
+        session = self.sessions.pop(key, None)
+        if session:
+            try:
+                await session.__aexit__(None, None, None)
+            except Exception:
+                pass
+
     async def _execute_command(self, command: dict) -> dict:
         """Execute a command in the appropriate session."""
         cmd_name = command.get("command")
@@ -92,6 +102,13 @@ class DAPDaemon:
                 await session.attach_and_configure(breakpoints)
                 ev, output = await session.wait_for_stop()
                 body = getattr(ev, "body", None) or {}
+                ev_name = getattr(ev, "event", None)
+                if ev_name in ("terminated", "exited"):
+                    # Debuggee ran to completion before hitting a breakpoint.
+                    # Clean up the stale session so the next attach reconnects.
+                    await self._remove_session(host, port)
+                    code = body.get("exitCode", None) if isinstance(body, dict) else getattr(body, "exitCode", None)
+                    return {"stopped": False, "terminated": True, "exitCode": code, "output": output}
                 thread_id = body.get("threadId", 1) if isinstance(body, dict) else getattr(body, "threadId", 1)
                 file, line, frame_id = await session.get_location(thread_id)
                 return {
@@ -107,6 +124,11 @@ class DAPDaemon:
                 thread_id = args.get("thread_id")
                 ev, output = await session.step_over(thread_id)
                 body = getattr(ev, "body", None) or {}
+                ev_name = getattr(ev, "event", None)
+                if ev_name in ("terminated", "exited"):
+                    await self._remove_session(host, port)
+                    code = body.get("exitCode", None) if isinstance(body, dict) else getattr(body, "exitCode", None)
+                    return {"stopped": False, "terminated": True, "exitCode": code, "output": output}
                 tid = body.get("threadId", thread_id) if isinstance(body, dict) else getattr(body, "threadId", thread_id)
                 file, line, fid = await session.get_location(tid)
                 return {
@@ -122,6 +144,11 @@ class DAPDaemon:
                 thread_id = args.get("thread_id")
                 ev, output = await session.step_in(thread_id)
                 body = getattr(ev, "body", None) or {}
+                ev_name = getattr(ev, "event", None)
+                if ev_name in ("terminated", "exited"):
+                    await self._remove_session(host, port)
+                    code = body.get("exitCode", None) if isinstance(body, dict) else getattr(body, "exitCode", None)
+                    return {"stopped": False, "terminated": True, "exitCode": code, "output": output}
                 tid = body.get("threadId", thread_id) if isinstance(body, dict) else getattr(body, "threadId", thread_id)
                 file, line, fid = await session.get_location(tid)
                 return {
@@ -137,6 +164,11 @@ class DAPDaemon:
                 thread_id = args.get("thread_id")
                 ev, output = await session.step_out(thread_id)
                 body = getattr(ev, "body", None) or {}
+                ev_name = getattr(ev, "event", None)
+                if ev_name in ("terminated", "exited"):
+                    await self._remove_session(host, port)
+                    code = body.get("exitCode", None) if isinstance(body, dict) else getattr(body, "exitCode", None)
+                    return {"stopped": False, "terminated": True, "exitCode": code, "output": output}
                 tid = body.get("threadId", thread_id) if isinstance(body, dict) else getattr(body, "threadId", thread_id)
                 file, line, fid = await session.get_location(tid)
                 return {

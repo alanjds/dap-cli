@@ -166,6 +166,37 @@ def attach(host, port, timeout, breakpoints):
 
     Prints JSON with: stopped, reason, threadId, file, line, frameId, output.
     """
+    # Auto-start daemon if not running.
+    # IMPORTANT: the daemon MUST outlive this CLI process. pydevd's pause
+    # state is connection-bound — if the TCP connection to the adapter is
+    # dropped, pydevd immediately resumes the debuggee. A daemon thread
+    # would be killed when this process exits, so we use a detached
+    # subprocess instead.
+    if not DAPDaemon.is_running():
+        import time
+        logger.warning('Daemon not running, starting it automatically')
+        click.echo("Warning: daemon not running, starting it automatically.", err=True)
+
+        subprocess.Popen(
+            [
+                sys.executable, "-c",
+                "import asyncio; from dap_cli.daemon import DAPDaemon; "
+                "asyncio.run(DAPDaemon().start())",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,   # detach from current process group
+        )
+
+        # Poll until the daemon's Unix socket appears (up to 5 s)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if DAPDaemon.SOCKET_PATH.exists():
+                break
+            time.sleep(0.1)
+        else:
+            _err("Daemon failed to start within 5 seconds")
+
     logger.info('Starting to attach')
     parsed: list[tuple[str, int]] = []
     for bp in breakpoints:
