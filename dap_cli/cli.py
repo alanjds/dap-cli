@@ -238,10 +238,10 @@ def attach(host, port, timeout, breakpoints):
 
 @cli.command("step-over")
 @global_opts
-@click.option("--thread", "thread_id", required=True, type=int)
+@click.option("--thread", "thread_id", default=1, show_default=True, type=int)
 @click.option("--frame", "frame_id", required=False, type=int, default=None)
 def step_over(host, port, timeout, thread_id, frame_id):
-    """Step over (next). Requires --thread from previous stopped event."""
+    """Step over (next)."""
 
     async def _go():
         client = DaemonClient(host, port)
@@ -256,7 +256,7 @@ def step_over(host, port, timeout, thread_id, frame_id):
 
 @cli.command("step-in")
 @global_opts
-@click.option("--thread", "thread_id", required=True, type=int)
+@click.option("--thread", "thread_id", default=1, show_default=True, type=int)
 def step_in(host, port, timeout, thread_id):
     """Step into the next function call."""
 
@@ -273,7 +273,7 @@ def step_in(host, port, timeout, thread_id):
 
 @cli.command("step-out")
 @global_opts
-@click.option("--thread", "thread_id", required=True, type=int)
+@click.option("--thread", "thread_id", default=1, show_default=True, type=int)
 def step_out(host, port, timeout, thread_id):
     """Step out of the current function."""
 
@@ -290,7 +290,7 @@ def step_out(host, port, timeout, thread_id):
 
 @cli.command("continue")
 @global_opts
-@click.option("--thread", "thread_id", required=True, type=int)
+@click.option("--thread", "thread_id", default=1, show_default=True, type=int)
 def continue_cmd(host, port, timeout, thread_id):
     """Continue execution until next breakpoint or termination."""
 
@@ -307,10 +307,10 @@ def continue_cmd(host, port, timeout, thread_id):
 
 @cli.command()
 @global_opts
-@click.option("--thread", "thread_id", required=True, type=int)
+@click.option("--thread", "thread_id", default=1, show_default=True, type=int)
 @click.option("--frame", "frame_id", required=True, type=int)
 def variables(host, port, timeout, thread_id, frame_id):
-    """Get local variables for a frame. Requires --thread and --frame."""
+    """Get local variables for a frame. Requires --frame."""
 
     async def _go():
         client = DaemonClient(host, port)
@@ -325,7 +325,7 @@ def variables(host, port, timeout, thread_id, frame_id):
 
 @cli.command()
 @global_opts
-@click.option("--thread", "thread_id", required=True, type=int)
+@click.option("--thread", "thread_id", default=1, show_default=True, type=int)
 @click.option("--frame", "frame_id", required=True, type=int)
 @click.argument("expression")
 def evaluate(host, port, timeout, thread_id, frame_id, expression):
@@ -344,7 +344,7 @@ def evaluate(host, port, timeout, thread_id, frame_id, expression):
 
 @cli.command()
 @global_opts
-@click.option("--thread", "thread_id", required=True, type=int)
+@click.option("--thread", "thread_id", default=1, show_default=True, type=int)
 @click.option("--levels", default=10, show_default=True, type=int)
 def stack(host, port, timeout, thread_id, levels):
     """Get the call stack for a thread."""
