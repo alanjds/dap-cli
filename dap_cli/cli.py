@@ -130,6 +130,19 @@ def daemon_start():
         click.echo("Daemon stopped")
 
 
+@daemon_group.command("status")
+def daemon_status():
+    """Check whether the daemon is running."""
+    if DAPDaemon.is_running():
+        try:
+            pid = int(DAPDaemon.LOCK_PATH.read_text().strip())
+        except (ValueError, OSError):
+            pid = None
+        _out({"running": True, "pid": pid})
+    else:
+        _out({"running": False, "pid": None})
+
+
 @daemon_group.command("stop")
 def daemon_stop():
     """Stop the daemon."""
@@ -355,6 +368,47 @@ def threads(host, port, timeout):
     async def _go():
         client = DaemonClient(host, port)
         return await client.get_threads()
+
+    _out(_run(_go()))
+
+
+# ------------------------------------------------------------------ #
+# sessions — list active daemon sessions
+# ------------------------------------------------------------------ #
+
+@cli.command()
+def sessions():
+    """List all sessions currently held by the daemon."""
+    if not DAPDaemon.is_running():
+        _out({"sessions": []})
+        return
+
+    async def _go():
+        client = DaemonClient("127.0.0.1", 0)   # host/port not used for this command
+        return await client.sessions()
+
+    _out(_run(_go()))
+
+
+# ------------------------------------------------------------------ #
+# detach — close a session and (if last) stop the daemon
+# ------------------------------------------------------------------ #
+
+@cli.command()
+@global_opts
+def detach(host, port, timeout):
+    """
+    Detach the daemon from the debugee at HOST:PORT.
+
+    Closes the debug-adapter connection and returns the list of remaining
+    sessions.  When the last session is detached the daemon exits automatically.
+    """
+    if not DAPDaemon.is_running():
+        _err("Daemon is not running")
+
+    async def _go():
+        client = DaemonClient(host, port)
+        return await client.detach()
 
     _out(_run(_go()))
 

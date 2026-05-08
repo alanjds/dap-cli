@@ -17,8 +17,7 @@ from typing import Any
 
 from dap.client import DAPClient
 
-log = logging.getLogger(__name__)
-log.setLevel(logging.DEBUG)
+logger = logging.getLogger(__name__)
 
 READ_SIZE = 4096
 DEFAULT_TIMEOUT = 30.0
@@ -123,18 +122,18 @@ class DAPSession:
             await self._writer.drain()
 
     async def _recv_messages(self) -> list:
-        log.debug("_recv_messages: reading (timeout=%ss)…", self.timeout)
+        logger.debug("_recv_messages: reading (timeout=%ss)…", self.timeout)
         try:
             data = await asyncio.wait_for(
                 self._reader.read(READ_SIZE), timeout=self.timeout
             )
         except asyncio.TimeoutError:
-            log.debug("_recv_messages: timed out")
+            logger.debug("_recv_messages: timed out")
             return []
         if not data:
             raise EOFError("DAP adapter closed the connection")
         messages = list(self._client.recv(data))
-        log.debug("_recv_messages: %d message(s): %s", len(messages),
+        logger.debug("_recv_messages: %d message(s): %s", len(messages),
                   [getattr(m, "event", getattr(m, "command", "?")) for m in messages])
         return messages
 
@@ -152,12 +151,12 @@ class DAPSession:
                     if text:
                         output.append(text.rstrip("\n"))
                 if predicate(msg):
-                    log.debug("_wait_for: predicate matched on %s", getattr(msg, "event", "?"))
+                    logger.debug("_wait_for: predicate matched on %s", getattr(msg, "event", "?"))
                     return msg, output
             # flush any bytes the client queued in response to received messages
             pending = self._client.send()
             if pending:
-                log.debug("_wait_for: flushing %d pending byte(s)", len(pending))
+                logger.debug("_wait_for: flushing %d pending byte(s)", len(pending))
                 await self._send(pending)
 
     # ------------------------------------------------------------------ #
@@ -166,14 +165,14 @@ class DAPSession:
 
     async def _initialize(self) -> None:
         """Send initialize request and wait for initialized event."""
-        log.info("_initialize: sending initialize, waiting for initialized")
+        logger.info("_initialize: sending initialize, waiting for initialized")
         data = self._client.send()  # queues the initialize request
         await self._send(data)
         await self._wait_for(lambda m: _is_event(m, "initialized"))
-        log.info("_initialize: done")
+        logger.info("_initialize: done")
 
     async def _attach(self) -> None:
-        log.info("_attach: sending attach, waiting for initialized event from adapter")
+        logger.info("_attach: sending attach, waiting for initialized event from adapter")
         self._client.attach(arguments={})
         data = self._client.send()
         await self._send(data)
@@ -181,15 +180,15 @@ class DAPSession:
         # attach (not after initialize).  We must wait for it before setting
         # breakpoints, otherwise configurationDone arrives too early.
         await self._wait_for(lambda m: _is_event(m, "initialized"))
-        log.info("_attach: done")
+        logger.info("_attach: done")
 
     async def _set_breakpoints(self, breakpoints: list[tuple[str, int]]) -> None:
-        log.info("_set_breakpoints: setting %d breakpoint(s): %s", len(breakpoints), breakpoints)
+        logger.info("_set_breakpoints: setting %d breakpoint(s): %s", len(breakpoints), breakpoints)
         by_file: dict[str, list[int]] = {}
         for f, line in breakpoints:
             by_file.setdefault(f, []).append(line)
         for filepath, lines in by_file.items():
-            log.debug("_set_breakpoints: %s lines=%s", filepath, lines)
+            logger.debug("_set_breakpoints: %s lines=%s", filepath, lines)
             self._client.set_breakpoints(
                 source={"path": filepath},
                 breakpoints=[{"line": ln} for ln in lines],
@@ -198,14 +197,14 @@ class DAPSession:
             await self._send(data)
             # Wait for setBreakpoints response
             await self._wait_for(lambda m: _is_response(m, "setBreakpoints"), collect_output=False)
-        log.info("_set_breakpoints: done")
+        logger.info("_set_breakpoints: done")
 
     async def _configuration_done(self) -> None:
-        log.info("_configuration_done: sending configurationDone")
+        logger.info("_configuration_done: sending configurationDone")
         self._client.configuration_done()
         data = self._client.send()
         await self._send(data)
-        log.info("_configuration_done: done")
+        logger.info("_configuration_done: done")
 
     # ------------------------------------------------------------------ #
     # Public high-level operations
@@ -218,24 +217,24 @@ class DAPSession:
         """
         Full handshake: initialize -> attach -> [set breakpoints] -> configurationDone.
         """
-        log.info("attach_and_configure: start (breakpoints=%s)", breakpoints)
+        logger.info("attach_and_configure: start (breakpoints=%s)", breakpoints)
         await self._initialize()
         await self._attach()
         if breakpoints:
             await self._set_breakpoints(breakpoints)
         await self._configuration_done()
-        log.info("attach_and_configure: done")
+        logger.info("attach_and_configure: done")
 
     async def wait_for_stop(self) -> tuple[Any, list[str]]:
         """Block until stopped, terminated, or exited event."""
-        log.info("wait_for_stop: waiting for stopped/terminated event")
+        logger.info("wait_for_stop: waiting for stopped/terminated event")
         ev, output = await self._wait_for(lambda m: _is_stopped(m) or _is_terminated(m))
-        log.info("wait_for_stop: got event=%s", getattr(ev, "event", "?"))
+        logger.info("wait_for_stop: got event=%s", getattr(ev, "event", "?"))
         return ev, output
 
     async def get_location(self, thread_id: int) -> tuple[str, int, int]:
         """Returns (file, line, frame_id) for the top frame of thread_id."""
-        log.info("get_location: thread_id=%s", thread_id)
+        logger.info("get_location: thread_id=%s", thread_id)
         self._client.stack_trace(threadId=thread_id, startFrame=0, levels=1)
         data = self._client.send()
         await self._send(data)

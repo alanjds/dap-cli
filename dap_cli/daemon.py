@@ -47,7 +47,10 @@ class DAPDaemon:
                 try:
                     command = json.loads(line)
                     log.debug(f"Daemon received command: {command}")
-                    response = await self._execute_command(command)
+                    # Try global (session-independent) commands first
+                    response = await self._execute_global_command(command)
+                    if response is None:
+                        response = await self._execute_command(command)
                     writer.write((json.dumps(response) + "\n").encode())
                     await writer.drain()
                 except json.JSONDecodeError as e:
@@ -221,6 +224,46 @@ class DAPDaemon:
         except Exception as e:
             log.exception(f"Error executing command {cmd_name}")
             return {"error": str(e)}
+
+    def _session_list(self) -> list[dict]:
+        """Return a serialisable list of currently-known sessions."""
+        return [{"host": h, "port": p} for (h, p) in self.sessions]
+
+    async def _execute_global_command(self, command: dict) -> dict | None:
+        """
+        Handle daemon-wide commands that don't target a specific session.
+        Returns a response dict, or None if the command is not global.
+        """
+        cmd_name = command.get("command")
+        args = command.get("args", {})
+
+        if cmd_name == "sessions":
+            return {"sessions": self._session_list()}
+
+        if cmd_name == "detach":
+            host = args.get("host", "127.0.0.1")
+            port = args.get("port", 5678)
+            key = (host, port)
+            if key not in self.sessions:
+                return {"error": f"No session for {host}:{port}", "sessions": self._session_list()}
+            await self._remove_session(host, port)
+            remaining = self._session_list()
+            log.info(f"Detached session {host}:{port}. Remaining sessions: {len(remaining)}")
+            if not remaining:
+                log.info("Last session detached — stopping daemon")
+                asyncio.get_running_loop().call_soon(self._schedule_stop)
+            return {"detached": {"host": host, "port": port}, "sessions": remaining}
+
+        return None
+
+    def _schedule_stop(self):
+        """Schedule daemon shutdown on the event loop."""
+        asyncio.ensure_future(self._stop_soon())
+
+    async def _stop_soon(self):
+        """Cleanly stop the server after a brief delay so the response is sent first."""
+        await asyncio.sleep(0.2)
+        await self.stop()
 
     async def start(self) -> None:
         """Start the daemon and listen for client connections."""

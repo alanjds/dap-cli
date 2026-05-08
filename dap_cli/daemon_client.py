@@ -98,3 +98,11 @@ class DaemonClient:
     async def get_threads(self) -> dict:
         """Get threads."""
         return await self.send_command("threads")
+
+    async def sessions(self) -> dict:
+        """List all active sessions known to the daemon."""
+        return await self.send_command("sessions")
+
+    async def detach(self) -> dict:
+        """Detach from the current host:port session."""
+        return await self.send_command("detach")
