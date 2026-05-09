@@ -187,15 +187,14 @@ def attach(host, port, timeout, breakpoints):
     # subprocess instead.
     if not DAPDaemon.is_running():
         import time
+        import socket as _socket
         logger.warning('Daemon not running, starting it automatically')
         click.echo("Warning: daemon not running, starting it automatically.", err=True)
 
+        # Spawn `dap-cli daemon start` as a detached background process so
+        # it uses the same code path as the manual `daemon start` command.
         subprocess.Popen(
-            [
-                sys.executable, "-c",
-                "import asyncio; from dap_cli.daemon import DAPDaemon; "
-                "asyncio.run(DAPDaemon().start())",
-            ],
+            [sys.executable, "-m", "dap_cli", "daemon", "start"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,   # detach from current process group
@@ -205,7 +204,13 @@ def attach(host, port, timeout, breakpoints):
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
             if DAPDaemon.SOCKET_PATH.exists():
-                break
+                try:
+                    with _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM) as s:
+                        s.settimeout(0.5)
+                        s.connect(str(DAPDaemon.SOCKET_PATH))
+                    break   # connection succeeded — daemon is ready
+                except OSError:
+                    pass    # socket file exists but not yet listening
             time.sleep(0.1)
         else:
             _err("Daemon failed to start within 5 seconds")
